@@ -2,6 +2,7 @@ version: '3.8'
 
 services:
 
+
   zookeeper:
     image: zookeeper:3.8.5
     container_name: zookeeper
@@ -9,14 +10,21 @@ services:
       - "2181:2181"
     environment:
       ALLOW_ANONYMOUS_LOGIN: "yes"
+    healthcheck:
+      test: ["CMD", "sh", "-c", "echo ruok | nc localhost 2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
-      - kafka-network
+      - micro-network
+
 
   kafka:
     image: apache/kafka:4.1.0
     container_name: kafka
     depends_on:
-      - zookeeper
+      zookeeper:
+        condition: service_healthy
     ports:
       - "9092:9092"
     environment:
@@ -25,37 +33,98 @@ services:
       KAFKA_LISTENERS: PLAINTEXT://:9092
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "yes"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "nc -z localhost 9092"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     networks:
-      - kafka-network
+      - micro-network
 
-  user:
-    build: ./User
+
+  eureka-service:
+    build: Eureka-Service
+    container_name: eureka
+    ports:
+      - "8761:8761"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8761"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - micro-network
+
+
+  config-service:
+    build: Config-Service
+    container_name: config
+    depends_on:
+      eureka-service:
+        condition: service_healthy
+    ports:
+      - "8888:8888"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8888/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - micro-network
+
+
+  user-service:
+    build: User-Service
     container_name: user
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
+      config-service:
+        condition: service_healthy
+      eureka-service:
+        condition: service_healthy
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      KAFKA_TOPIC: users-topic
-      KAFKA_PARTITIONS: 3
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-service:8888
     ports:
       - "9090:9090"
     networks:
-      - kafka-network
+      - micro-network
 
-  commande:
-    build: ./Commande
+  commande-service:
+    build: Commande-Service
     container_name: commande
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
+      config-service:
+        condition: service_healthy
+      eureka-service:
+        condition: service_healthy
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      KAFKA_TOPIC: users-topic
-      KAFKA_GROUP_ID: commande-group
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-service:8888
     ports:
-      - "8080:8080"
+      - "8082:8082"
     networks:
-      - kafka-network
+      - micro-network
+
+
+  gateway-service:
+    build: Gateway-Service
+    container_name: gateway
+    depends_on:
+      user-service:
+        condition: service_started
+      commande-service:
+        condition: service_started
+      eureka-service:
+        condition: service_healthy
+    ports:
+      - "8090:8090"
+    networks:
+      - micro-network
 
 networks:
-  kafka-network:
+  micro-network:
     driver: bridge
